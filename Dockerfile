@@ -27,6 +27,6 @@ COPY ml ./ml
 
 # Masuk ke folder backend dan jalankan FastAPI di port 7860 (port standar Hugging Face Spaces)
 WORKDIR /app/backend
-EXPOSE 7860
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "7860"]
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
