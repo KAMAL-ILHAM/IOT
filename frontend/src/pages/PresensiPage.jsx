@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ResultCard from "../components/ResultCard.jsx";
 import Icon from "../components/Icon.jsx";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
-const POLL_INTERVAL_MS = 700;
+const STATUS_POLL_MS = 600;
+const FRAME_CHAIN_DELAY_MS = 120;
 
 const IDLE_TEXT = {
   title: "Status",
@@ -12,9 +13,10 @@ const IDLE_TEXT = {
 
 export default function PresensiPage() {
   const [iotActive, setIotActive] = useState(false);
-  const [frameTick, setFrameTick] = useState(0);
+  const [frameSrc, setFrameSrc] = useState("");
   const [result, setResult] = useState({ status: "idle" });
   const [showGuide, setShowGuide] = useState(false);
+  const nextFrameTimerRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,9 +27,11 @@ export default function PresensiPage() {
         if (!res.ok || cancelled) return;
         const payload = await res.json();
 
-        setIotActive(Boolean(payload.active));
-        if (payload.active) {
-          setFrameTick(payload.updated_at || Date.now());
+        const active = Boolean(payload.active);
+        setIotActive(active);
+
+        if (active) {
+          setFrameSrc((prev) => prev || `${API_BASE}/iot/preview.jpg?t=${Date.now()}`);
           if (payload.status === "success" || payload.status === "already") {
             setResult({ status: payload.status, data: payload.data });
           } else if (payload.status === "error") {
@@ -36,6 +40,7 @@ export default function PresensiPage() {
             setResult({ status: "loading" });
           }
         } else {
+          setFrameSrc("");
           setResult({ status: "idle" });
         }
       } catch {
@@ -44,12 +49,21 @@ export default function PresensiPage() {
     }
 
     pollIotStatus();
-    const timer = setInterval(pollIotStatus, POLL_INTERVAL_MS);
+    const timer = setInterval(pollIotStatus, STATUS_POLL_MS);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      if (nextFrameTimerRef.current) clearTimeout(nextFrameTimerRef.current);
     };
   }, []);
+
+  function scheduleNextFrame() {
+    if (!iotActive) return;
+    if (nextFrameTimerRef.current) clearTimeout(nextFrameTimerRef.current);
+    nextFrameTimerRef.current = setTimeout(() => {
+      setFrameSrc(`${API_BASE}/iot/preview.jpg?t=${Date.now()}`);
+    }, FRAME_CHAIN_DELAY_MS);
+  }
 
   const scanning = result.status === "loading";
 
@@ -308,12 +322,14 @@ export default function PresensiPage() {
 
         <div className="kiosk-cam-stage">
           <div className="kiosk-cam-frame">
-            {iotActive ? (
+            {iotActive && frameSrc ? (
               <>
                 <img
                   className="kiosk-esp-img"
-                  src={`${API_BASE}/iot/preview.jpg?t=${frameTick}`}
+                  src={frameSrc}
                   alt="Tangkapan langsung ESP32-CAM"
+                  onLoad={scheduleNextFrame}
+                  onError={scheduleNextFrame}
                 />
                 <div className={`clean-overlay ${scanning ? "active" : ""}`}>
                   <div className="kiosk-face-oval" />
