@@ -1,9 +1,11 @@
-"""POST /register dan POST /recognize."""
+"""POST /register, POST /recognize, dan relay pratinjau kamera ESP32-CAM."""
 import json
 import re
+import time
 from typing import List
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 import face_service
@@ -19,6 +21,63 @@ from utils import read_image
 router = APIRouter(tags=["Wajah"])
 
 MAX_PHOTOS = 10  # batas foto per pendaftaran
+
+# Menyimpan frame & hasil status terakhir dari alat ESP32-CAM di memori
+_iot_state = {
+    "image": None,
+    "updated_at": 0.0,
+    "status": "standby",  # standby | preview | loading | success | already | error
+    "data": None,
+    "error": None,
+}
+
+IOT_ACTIVE_TTL = 6.0  # otomatis kembali standby jika tidak ada aktivitas PIR > 6 detik
+
+
+@router.post("/iot/preview")
+async def upload_iot_preview(foto: UploadFile = File(...)):
+    """Menerima frame pratinjau ringan dari ESP32-CAM saat sensor PIR mendeteksi gerakan."""
+    raw = await foto.read()
+    if raw:
+        _iot_state["image"] = raw
+        _iot_state["updated_at"] = time.time()
+        if _iot_state["status"] == "standby":
+            _iot_state["status"] = "preview"
+            _iot_state["error"] = None
+    return {"success": True}
+
+
+@router.get("/iot/preview.jpg")
+def get_iot_preview():
+    """Mengembalikan gambar JPEG terbaru dari ESP32-CAM untuk ditampilkan di web."""
+    if not _iot_state["image"] or (time.time() - _iot_state["updated_at"]) > IOT_ACTIVE_TTL:
+        return Response(status_code=204)
+    return Response(
+        content=_iot_state["image"],
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@router.get("/iot/status")
+def get_iot_status():
+    """Status sensor PIR & hasil presensi terbaru dari ESP32-CAM untuk frontend."""
+    aktif = (time.time() - _iot_state["updated_at"]) <= IOT_ACTIVE_TTL
+    if not aktif:
+        return {
+            "active": False,
+            "updated_at": _iot_state["updated_at"],
+            "status": "standby",
+            "data": None,
+            "error": None,
+        }
+    return {
+        "active": True,
+        "updated_at": _iot_state["updated_at"],
+        "status": _iot_state["status"],
+        "data": _iot_state["data"],
+        "error": _iot_state["error"],
+    }
 
 
 @router.post("/register", response_model=ApiResponse, status_code=201)
@@ -60,27 +119,49 @@ async def recognize(
     db: Session = Depends(get_db),
 ):
     """Kenali wajah lalu catat kehadiran (mode kiosk presensi). Satu mahasiswa hanya tercatat sekali per hari."""
-    image = await read_image(foto)
-    encoding = face_service.get_encoding(image)
+    raw = await foto.read()
+    await foto.seek(0)
 
-    match = face_service.match_face(encoding)
-    if match is None:
-        raise AppError(404, "FACE_NOT_RECOGNIZED", "Wajah tidak dikenali.")
+    if raw:
+        _iot_state["image"] = raw
+        _iot_state["updated_at"] = time.time()
+        _iot_state["status"] = "loading"
+        _iot_state["error"] = None
 
-    student = db.query(Student).filter(Student.nim == match["nim"]).first()
-    if student is None:
-        raise AppError(404, "STUDENT_NOT_FOUND", "Data mahasiswa tidak ditemukan di database.")
+    try:
+        image = await read_image(foto)
+        encoding = face_service.get_encoding(image)
 
-    record, already = mark_today(db, student)
-    result = {
-        "nama": student.nama,
-        "nim": student.nim,
-        "distance": match["distance"],
-        "threshold": settings_service.get_threshold(),
-        "already_recorded": already,
-        "timestamp": record.timestamp,
-        "status": record.status,
-    }
-    if already:
-        return ok(f"{student.nama} sudah tercatat hari ini", result)
-    return ok(f"Kehadiran {student.nama} berhasil dicatat", result)
+        match = face_service.match_face(encoding)
+        if match is None:
+            raise AppError(404, "FACE_NOT_RECOGNIZED", "Wajah tidak dikenali.")
+
+        student = db.query(Student).filter(Student.nim == match["nim"]).first()
+        if student is None:
+            raise AppError(404, "STUDENT_NOT_FOUND", "Data mahasiswa tidak ditemukan di database.")
+
+        record, already = mark_today(db, student)
+        result = {
+            "nama": student.nama,
+            "nim": student.nim,
+            "distance": match["distance"],
+            "threshold": settings_service.get_threshold(),
+            "already_recorded": already,
+            "timestamp": record.timestamp,
+            "status": record.status,
+        }
+
+        _iot_state["updated_at"] = time.time()
+        _iot_state["status"] = "already" if already else "success"
+        _iot_state["data"] = result
+        _iot_state["error"] = None
+
+        if already:
+            return ok(f"{student.nama} sudah tercatat hari ini", result)
+        return ok(f"Kehadiran {student.nama} berhasil dicatat", result)
+    except AppError as e:
+        _iot_state["updated_at"] = time.time()
+        _iot_state["status"] = "error"
+        _iot_state["data"] = None
+        _iot_state["error"] = {"message": e.message, "error_code": e.error_code}
+        raise
