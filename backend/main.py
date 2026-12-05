@@ -40,16 +40,14 @@ app = FastAPI(
     version="0.2.0",
 )
 
-# CORS: izinkan frontend (Vite 5173, atau server lain di 3000) memanggil API
-# Tambahan origin (mis. laptop teman di jaringan yang sama) lewat env CORS_ORIGINS, dipisah koma.
-_extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+_extra_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000", *_extra_origins],
+    allow_origins=_extra_origins,
+    allow_credentials=False,
     allow_methods=["*"],
-    allow_headers=["*"],  # termasuk header Authorization
+    allow_headers=["*"],
 )
-
 
 @app.exception_handler(AppError)
 async def app_error_handler(request: Request, exc: AppError):

@@ -226,3 +226,4 @@ export function changePassword({ passwordLama, passwordBaru }) {
   if (USE_MOCK) return mock.changePassword({ passwordLama, passwordBaru });
   return request("/auth/change-password", json("POST", { password_lama: passwordLama, password_baru: passwordBaru }), "admin");
 }
+
