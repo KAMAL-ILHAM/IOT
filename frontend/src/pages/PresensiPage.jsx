@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import ResultCard from "../components/ResultCard.jsx";
 import Icon from "../components/Icon.jsx";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 const STATUS_POLL_MS = 600;
-const FRAME_CHAIN_DELAY_MS = 120;
+const STORAGE_KEY_IP = "esp32_cam_local_ip";
 
 const IDLE_TEXT = {
   title: "Status",
@@ -13,10 +13,18 @@ const IDLE_TEXT = {
 
 export default function PresensiPage() {
   const [iotActive, setIotActive] = useState(false);
-  const [frameSrc, setFrameSrc] = useState("");
+  const [espIp, setEspIp] = useState(() => localStorage.getItem(STORAGE_KEY_IP) || "");
+  const [streamError, setStreamError] = useState(false);
+  const [frameTick, setFrameTick] = useState(0);
   const [result, setResult] = useState({ status: "idle" });
   const [showGuide, setShowGuide] = useState(false);
-  const nextFrameTimerRef = useRef(null);
+
+  function handleIpChange(val) {
+    const clean = val.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    setEspIp(clean);
+    setStreamError(false);
+    localStorage.setItem(STORAGE_KEY_IP, clean);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -31,7 +39,7 @@ export default function PresensiPage() {
         setIotActive(active);
 
         if (active) {
-          setFrameSrc((prev) => prev || `${API_BASE}/iot/preview.jpg?t=${Date.now()}`);
+          setFrameTick(payload.updated_at || Date.now());
           if (payload.status === "success" || payload.status === "already") {
             setResult({ status: payload.status, data: payload.data });
           } else if (payload.status === "error") {
@@ -40,7 +48,7 @@ export default function PresensiPage() {
             setResult({ status: "loading" });
           }
         } else {
-          setFrameSrc("");
+          setStreamError(false);
           setResult({ status: "idle" });
         }
       } catch {
@@ -53,19 +61,14 @@ export default function PresensiPage() {
     return () => {
       cancelled = true;
       clearInterval(timer);
-      if (nextFrameTimerRef.current) clearTimeout(nextFrameTimerRef.current);
     };
   }, []);
 
-  function scheduleNextFrame() {
-    if (!iotActive) return;
-    if (nextFrameTimerRef.current) clearTimeout(nextFrameTimerRef.current);
-    nextFrameTimerRef.current = setTimeout(() => {
-      setFrameSrc(`${API_BASE}/iot/preview.jpg?t=${Date.now()}`);
-    }, FRAME_CHAIN_DELAY_MS);
-  }
-
   const scanning = result.status === "loading";
+  const useLocalStream = Boolean(espIp) && !streamError;
+  const videoSrc = useLocalStream
+    ? `http://${espIp}:81/stream`
+    : `${API_BASE}/iot/preview.jpg?t=${frameTick}`;
 
   return (
     <div className="kiosk-grid">
@@ -170,18 +173,29 @@ export default function PresensiPage() {
           pointer-events: none;
         }
 
-        .kiosk-iot-banner {
+        .kiosk-iot-bar {
           margin-top: 0.85rem;
-          padding: 0.65rem 0.85rem;
+          padding: 0.55rem 0.75rem;
           background: #f8fafc;
           border: 1px solid #e2e8f0;
           border-radius: 10px;
-          font-size: 0.82rem;
+          font-size: 0.8rem;
           color: #475569;
           display: flex;
+          flex-wrap: wrap;
           align-items: center;
           justify-content: space-between;
           gap: 0.5rem;
+        }
+        .kiosk-ip-input {
+          padding: 0.3rem 0.55rem;
+          font-size: 0.8rem;
+          border: 1px solid #cbd5e1;
+          border-radius: 7px;
+          width: 145px;
+          font-family: monospace;
+          background: #ffffff;
+          color: #0f172a;
         }
 
         .kiosk-side-col {
@@ -316,20 +330,21 @@ export default function PresensiPage() {
             }}
           >
             <span className={`kiosk-dot ${iotActive ? "pulse" : ""}`} aria-hidden="true" />
-            <span>{iotActive ? "Kamera ESP32 Aktif" : "PIR Standby"}</span>
+            <span>{iotActive ? (useLocalStream ? "Live Stream (Smooth)" : "Kamera Aktif") : "PIR Standby"}</span>
           </span>
         </div>
 
         <div className="kiosk-cam-stage">
           <div className="kiosk-cam-frame">
-            {iotActive && frameSrc ? (
+            {iotActive ? (
               <>
                 <img
                   className="kiosk-esp-img"
-                  src={frameSrc}
+                  src={videoSrc}
                   alt="Tangkapan langsung ESP32-CAM"
-                  onLoad={scheduleNextFrame}
-                  onError={scheduleNextFrame}
+                  onError={() => {
+                    if (useLocalStream) setStreamError(true);
+                  }}
                 />
                 <div className={`clean-overlay ${scanning ? "active" : ""}`}>
                   <div className="kiosk-face-oval" />
@@ -347,7 +362,7 @@ export default function PresensiPage() {
                   Menunggu Gerakan di Sensor PIR
                 </div>
                 <div style={{ fontSize: "0.8rem", maxWidth: "260px", lineHeight: 1.4 }}>
-                  Kamera ESP32-CAM otomatis menyala dan menampilkan posisi wajah saat ada orang mendekat ke kotak alat.
+                  Kamera ESP32-CAM otomatis menyala saat ada orang mendekat ke kotak alat.
                 </div>
                 <span className="kiosk-standby-badge">Mode Hemat Daya (Standby)</span>
               </div>
@@ -355,12 +370,19 @@ export default function PresensiPage() {
           </div>
         </div>
 
-        <div className="kiosk-iot-banner">
-          <span>
-            Sumber kamera: <strong>ESP32-CAM (Sensor PIR)</strong>
-          </span>
-          <span style={{ color: iotActive ? "#16a34a" : "#64748b", fontWeight: 600 }}>
-            {iotActive ? "Objek Terdeteksi" : "Siaga"}
+        <div className="kiosk-iot-bar">
+          <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", margin: 0 }}>
+            <span>IP ESP32:</span>
+            <input
+              type="text"
+              className="kiosk-ip-input"
+              placeholder="cth: 172.20.10.4"
+              value={espIp}
+              onChange={(e) => handleIpChange(e.target.value)}
+            />
+          </label>
+          <span style={{ fontSize: "0.75rem", color: useLocalStream ? "#16a34a" : "#64748b", fontWeight: 600 }}>
+            {useLocalStream ? "Mode Lokal Smooth (Port 81)" : "Mode Cloud Fallback"}
           </span>
         </div>
       </section>
@@ -387,9 +409,9 @@ export default function PresensiPage() {
           </button>
 
           <ul className={`kiosk-guide-list ${!showGuide ? "collapsed" : ""}`}>
-            <li>Berdiri di depan sensor PIR pada boks alat ESP32-CAM.</li>
-            <li>Posisikan wajah di tengah lingkaran pratinjau kamera.</li>
-            <li>Pastikan pencahayaan cukup dan hanya satu wajah terlihat.</li>
+            <li>Pastikan laptop & ESP32 terhubung ke WiFi/hotspot yang sama.</li>
+            <li>Masukkan IP yang muncul di layar LCD alat ke kolom IP ESP32.</li>
+            <li>Berdiri di depan sensor PIR dan posisikan wajah di tengah lingkaran.</li>
             <li>Pendaftaran wajah baru dilakukan melalui halaman Daftar/Admin.</li>
           </ul>
         </div>
