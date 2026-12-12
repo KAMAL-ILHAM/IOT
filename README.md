@@ -6,8 +6,8 @@ Proyek Ujian Akhir Semester (UAS) Ganjil 2026/2027 — Mata Kuliah **Internet of
 
 | No | Nama | NIM | Peran Utama |
 | :--- | :--- | :--- | :--- |
-| 1 | Kamal Ilham | 2411102441015 | Ketua / Integrasi & Pengujian |
-| 2 | Muhammad Alliyah Tilla Ilwa Fathami | 2411102441199 | Perangkat Keras & Rangkaian |
+| 1 | Kamal Ilham | 2411102441015 | Ketua / Perangkat Keras & Rangkaian |
+| 2 | Muhammad Alliyah Tilla Ilwa Fathami | 2411102441199 | Integrasi & Pengujian |
 | 3 | Muhammad Rama Fahrezy | 2411102441231 | Pemrograman Mikrokontroler |
 | 4 | Muhammad Rizky Raditya | 2411102441228 | Dashboard Web & Backend Server |
 
