@@ -5,10 +5,9 @@
 #include <LiquidCrystal_I2C.h>
 
 // --- KONFIGURASI WIFI & SERVER LOKAL LAPTOP ---
-const char* ssid = "Nama WIFI";
-const char* password = "PW";
+const char* ssid = "iPhone2";
+const char* password = "*******";
 
-// GANTI jika IPv4 Wi-Fi laptop berubah (cek via ipconfig)
 const char* serverHost = "172.20.10.6";
 const int serverPort = 8000;
 const char* recognizePath = "/recognize";
@@ -44,11 +43,14 @@ LiquidCrystal_I2C lcd(0x27, 16, 2);
 httpd_handle_t stream_httpd = NULL;
 
 volatile bool modeAktifPIR = false;
+bool sedangPersiapan = false;
 unsigned long waktuGerakanTerakhir = 0;
+unsigned long waktuMulaiPersiapan = 0;
 unsigned long waktuTerakhirScan = 0;
-unsigned long waktuTerakhirKeepAlive = 0;
+
 const unsigned long timeoutKameraMati = 60000; // Kamera baru mati jika tidak ada orang selama 1 menit (60 detik)
-const unsigned long intervalScanWajah = 3000;  // Pindai wajah otomatis setiap 3 detik selama orang di depan
+const unsigned long jedaPersiapanWajah = 4000; // Waktu ancang-ancang 4 detik saat baru terdeteksi PIR
+const unsigned long intervalScanWajah = 4000;  // Jeda antar scan berikutnya (4 detik)
 
 void tampilLCD(String baris1, String baris2) {
   while (baris1.length() < 16) baris1 += " ";
@@ -56,10 +58,8 @@ void tampilLCD(String baris1, String baris2) {
 
   lcd.setCursor(0, 0);
   lcd.print(baris1.substring(0, 16));
-  delay(5);
   lcd.setCursor(0, 1);
   lcd.print(baris2.substring(0, 16));
-  delay(5);
 }
 
 String ambilFieldJSON(String json, String key) {
@@ -72,7 +72,7 @@ String ambilFieldJSON(String json, String key) {
   return json.substring(idxAwal, idxAkhir);
 }
 
-// Handler HTTP MJPEG Stream Lokal (Port 81) - Smooth Real-Time
+// Handler HTTP MJPEG Stream Lokal (Port 81) - Tetap Nyala Saat Pemindaian Berlangsung
 static esp_err_t stream_handler(httpd_req_t *req) {
   camera_fb_t * fb = NULL;
   esp_err_t res = ESP_OK;
@@ -80,10 +80,12 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
   httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
 
   while (true) {
+    // Stream hanya berhenti jika PIR sudah timeout (60 detik tanpa gerakan)
     if (!modeAktifPIR) {
-      delay(50);
+      delay(35);
       continue;
     }
 
@@ -101,7 +103,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
     esp_camera_fb_return(fb);
     if (res != ESP_OK) break;
-    delay(5);
+    delay(30); // Menjaga frame rate stabil tanpa memutus stream saat /recognize berjalan
   }
   return res;
 }
@@ -110,6 +112,7 @@ void startStreamServer() {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
   config.server_port = 81;
   config.ctrl_port = 32769;
+  config.stack_size = 8192;
 
   httpd_uri_t stream_uri = {
     .uri       = "/stream",
@@ -125,7 +128,8 @@ void startStreamServer() {
 
 void kirimSinyalAktifKeLokal(camera_fb_t * fb) {
   WiFiClient client;
-  client.setTimeout(2000);
+  client.setNoDelay(true);
+  client.setTimeout(1500);
   if (!client.connect(serverHost, serverPort)) return;
 
   String boundary = "----ESP32Wake";
@@ -143,20 +147,21 @@ void kirimSinyalAktifKeLokal(camera_fb_t * fb) {
   client.println();
   client.print(head);
 
-  for (size_t n = 0; n < fb->len; n += 1024) {
-    size_t chunk = (n + 1024 < fb->len) ? 1024 : (fb->len - n);
+  for (size_t n = 0; n < fb->len; n += 2048) {
+    size_t chunk = (n + 2048 < fb->len) ? 2048 : (fb->len - n);
     client.write(fb->buf + n, chunk);
   }
   client.print(tail);
 
   unsigned long t = millis();
-  while (client.available() == 0 && millis() - t < 1500) delay(5);
+  while (client.available() == 0 && millis() - t < 1000) delay(5);
   client.stop();
 }
 
 int kirimKeFastAPILokal(camera_fb_t * fb, String &barisAtas, String &barisBawah) {
   WiFiClient client;
-  client.setTimeout(10000);
+  client.setNoDelay(true);
+  client.setTimeout(8000);
 
   if (!client.connect(serverHost, serverPort)) {
     barisAtas = "Server Offline!";
@@ -179,15 +184,15 @@ int kirimKeFastAPILokal(camera_fb_t * fb, String &barisAtas, String &barisBawah)
   client.println();
   client.print(head);
 
-  for (size_t n = 0; n < fb->len; n += 1024) {
-    size_t chunk = (n + 1024 < fb->len) ? 1024 : (fb->len - n);
+  for (size_t n = 0; n < fb->len; n += 2048) {
+    size_t chunk = (n + 2048 < fb->len) ? 2048 : (fb->len - n);
     client.write(fb->buf + n, chunk);
   }
   client.print(tail);
 
   unsigned long mulaiTunggu = millis();
   while (client.available() == 0) {
-    if (millis() - mulaiTunggu > 10000) {
+    if (millis() - mulaiTunggu > 8000) {
       client.stop();
       barisAtas = "Server Timeout!";
       barisBawah = "Coba Lagi...";
@@ -252,7 +257,7 @@ void setup() {
   digitalWrite(LED_HIJAU, LOW);
 
   Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(50000);
+  Wire.setClock(100000);
   delay(100);
 
   lcd.init();
@@ -288,8 +293,9 @@ void setup() {
   config.pixel_format = PIXFORMAT_JPEG;
   config.grab_mode = CAMERA_GRAB_LATEST;
 
-  config.frame_size = FRAMESIZE_CIF;
-  config.jpeg_quality = 14;
+  // Resolusi QVGA (320x240) dengan 2 frame buffer PSRAM agar stream & scan jalan bersamaan
+  config.frame_size = FRAMESIZE_QVGA;
+  config.jpeg_quality = 22;
   config.fb_count = psramFound() ? 2 : 1;
   config.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
 
@@ -335,40 +341,45 @@ void loop() {
   int gerakan = digitalRead(PIR_PIN);
   unsigned long sekarang = millis();
 
-  // 1. Jika PIR mendeteksi gerakan, reset hitungan mundur 1 menit & nyalakan kamera/flash
+  // 1. Saat PIR pertama kali mendeteksi orang mendekat -> Beri waktu ancang-ancang 4 detik
   if (gerakan == HIGH) {
     waktuGerakanTerakhir = sekarang;
 
     if (!modeAktifPIR) {
       modeAktifPIR = true;
-      digitalWrite(FLASH_LED_PIN, HIGH);
-      tampilLCD("Kamera Aktif", "Hadapkan Wajah");
+      sedangPersiapan = true;
+      waktuMulaiPersiapan = sekarang;
+      digitalWrite(FLASH_LED_PIN, LOW);
+
+      tampilLCD("Kamera Aktif", "Paskan Wajah...");
 
       camera_fb_t * fbWake = esp_camera_fb_get();
       if (fbWake) {
         kirimSinyalAktifKeLokal(fbWake);
         esp_camera_fb_return(fbWake);
       }
-      waktuTerakhirKeepAlive = sekarang;
-      waktuTerakhirScan = sekarang - (intervalScanWajah - 1500);
     }
   }
 
-  // 2. Jaga agar status layar web tetap menyala selama periode tunggu 1 menit
-  if (modeAktifPIR && (sekarang - waktuTerakhirKeepAlive >= 2000)) {
-    waktuTerakhirKeepAlive = sekarang;
-    camera_fb_t * fbPing = esp_camera_fb_get();
-    if (fbPing) {
-      kirimSinyalAktifKeLokal(fbPing);
-      esp_camera_fb_return(fbPing);
+  // 2. Hitung mundur persiapan di LCD selama 4 detik agar pengguna sempat mengepaskan wajah
+  if (modeAktifPIR && sedangPersiapan) {
+    unsigned long berlalu = sekarang - waktuMulaiPersiapan;
+    if (berlalu < jedaPersiapanWajah) {
+      int sisaDetik = ((jedaPersiapanWajah - berlalu) / 1000) + 1;
+      tampilLCD("Paskan Wajah...", "Scan dlm " + String(sisaDetik) + " dtk");
+      delay(150);
+      return;
+    } else {
+      sedangPersiapan = false;
+      waktuTerakhirScan = sekarang - intervalScanWajah;
     }
   }
 
-  // 3. Lakukan pemindaian wajah berkala tanpa mematikan kamera
-  if (modeAktifPIR && (sekarang - waktuTerakhirScan >= intervalScanWajah)) {
+  // 3. Lakukan pemindaian wajah tanpa mematikan tampilan stream kamera di web
+  if (modeAktifPIR && !sedangPersiapan && (sekarang - waktuTerakhirScan >= intervalScanWajah)) {
     waktuTerakhirScan = sekarang;
 
-    tampilLCD("Memindai Wajah", "Mencocokkan...");
+    tampilLCD("Memindai Wajah", "Tahan Posisi...");
     camera_fb_t * fb = esp_camera_fb_get();
     if (fb) {
       String barisAtas = "";
@@ -382,7 +393,10 @@ void loop() {
         digitalWrite(LED_HIJAU, HIGH);
         delay(180);
         digitalWrite(LED_HIJAU, LOW);
-        delay(1020);
+
+        // Tahan tampilan nama di LCD lebih lama (~4 detik total)
+        delay(3800);
+        waktuTerakhirScan = millis();
       } else {
         tampilLCD(barisAtas, barisBawah);
         // Gagal: LED Merah + Buzzer 2 bunyi 3 kali "tit-tit-tit"
@@ -392,20 +406,23 @@ void loop() {
           digitalWrite(ALERT_PIN, LOW);
           delay(150);
         }
+        delay(1000);
+        waktuTerakhirScan = millis();
       }
 
       if (modeAktifPIR) {
-        tampilLCD("Kamera Aktif", "Hadapkan Wajah");
+        tampilLCD("Siap Scan Ulang", "Paskan Wajah...");
       }
     }
   }
 
-  // 4. Matikan kamera & flash HANYA setelah benar-benar tidak ada gerakan selama 1 menit (60 detik)
+  // 4. Matikan mode aktif setelah benar-benar tidak ada gerakan selama 1 menit (60 detik)
   if (modeAktifPIR && (sekarang - waktuGerakanTerakhir > timeoutKameraMati)) {
     modeAktifPIR = false;
+    sedangPersiapan = false;
     digitalWrite(FLASH_LED_PIN, LOW);
     tampilLCD("Siap Presensi", "Dekatkan Wajah");
   }
 
-  delay(60);
+  delay(40);
 }
